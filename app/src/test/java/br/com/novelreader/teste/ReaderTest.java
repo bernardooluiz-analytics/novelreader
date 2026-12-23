@@ -1,0 +1,68 @@
+package br.com.novelreader.teste;
+
+import static org.junit.Assert.*;
+import org.junit.Test;
+
+public class ReaderTest {
+    private static String chapter(){
+        StringBuilder s=new StringBuilder("Capítulo 184. O martelo");
+        for(int i=0;i<60;i++){
+            s.append("\n\n");
+            for(int k=0;k<=i%5;k++)s.append("Kyle abriu a porta número ").append(i).append(" e olhou para a noite fria. ");
+        }
+        return s.toString().replace(" \n","\n").trim();
+    }
+    @Test public void blocosTerminamEmFraseENadaSePerde(){
+        String text=chapter();
+        SpeechBlocks b=new SpeechBlocks(text,0,true);
+        assertTrue(b.texts.get(0).length()<=SpeechBlocks.FIRST);
+        assertTrue("título não pode ficar sozinho",b.texts.get(0).length()>=SpeechBlocks.MIN);
+        StringBuilder all=new StringBuilder();
+        for(int i=0;i<b.size();i++){
+            String t=b.texts.get(i);int at=b.starts.get(i);
+            assertEquals(t,text.substring(at,at+t.length()));
+            assertTrue(t.length()<=SpeechBlocks.LIMIT);
+            if(i>0)assertTrue(t,t.endsWith("."));
+            all.append(t);
+        }
+        assertEquals(text.replaceAll("\\s",""),all.toString().replaceAll("\\s",""));
+    }
+    @Test public void blocoPodeComecarNoMeio(){
+        String text=chapter();int begin=text.indexOf("noite",900);
+        SpeechBlocks b=new SpeechBlocks(text,begin,true);
+        assertEquals(begin,(int)b.starts.get(0));
+        assertTrue(b.texts.get(0).startsWith("noite"));
+    }
+    @Test public void fraseGiganteRespeitaLimite(){
+        SpeechBlocks b=new SpeechBlocks("palavra ".repeat(800),0,true);
+        for(String t:b.texts)assertTrue(t.length()<=SpeechBlocks.LIMIT*2);
+        assertEquals(800,String.join(" ",b.texts).split(" ").length);
+    }
+    @Test public void textoVazio(){
+        assertTrue(new SpeechBlocks("",0,true).isEmpty());
+        assertEquals(-1,new Sentences("",true).at(0));
+    }
+    @Test public void destaqueCobreAFraseInteira(){
+        String t="Primeira frase. Segunda frase aqui!\n\nOutro parágrafo.";
+        Sentences s=new Sentences(t,true);
+        int k=s.at(t.indexOf("aqui"));
+        assertEquals("Segunda frase aqui!",t.substring(s.starts[k],s.ends[k]));
+        k=s.at(t.indexOf("parágrafo"));
+        assertEquals("Outro parágrafo.",t.substring(s.starts[k],s.ends[k]));
+    }
+    @Test public void bloqueioDeAnuncios(){
+        AdBlock a=new AdBlock("# x\ndoubleclick.net\r\nadnxs.com");
+        assertTrue(a.blocks("securepubads.g.doubleclick.net"));
+        assertTrue(a.blocks("DoubleClick.net"));
+        assertFalse(a.blocks("notdoubleclick.net"));
+        assertFalse(a.blocks("www.empirenovel.com"));
+        assertFalse(a.blocks(null));
+        assertEquals("empirenovel.com",AdBlock.site("www.empirenovel.com"));
+        assertEquals("exemplo.com.br",AdBlock.site("www.exemplo.com.br"));
+    }
+    @Test public void numeroDaVersao(){
+        assertEquals(12,Updater.build(Updater.REPO+"/releases/tag/build-12"));
+        assertEquals(0,Updater.build(Updater.REPO+"/releases"));
+        assertEquals(0,Updater.build(null));
+    }
+}

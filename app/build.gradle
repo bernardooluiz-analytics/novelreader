@@ -1,0 +1,40 @@
+plugins { id 'com.android.application' }
+
+// A chave de assinatura nunca fica no repositorio. No GitHub o APK e assinado em uma etapa separada.
+def localKey = new File(System.getenv('LOCALAPPDATA') ?: '.', 'NovelReaderBuild/teste02.jks')
+
+android {
+    namespace 'br.com.novelreader.teste'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'br.com.novelreader.teste'
+        minSdk 26
+        targetSdk 34
+        versionCode 10
+        versionName '0.8.0'
+    }
+    signingConfigs {
+        if (localKey.exists()) {
+            localTest {
+                storeFile localKey
+                storeType 'JKS'
+                storePassword 'android'
+                keyAlias 'test'
+                keyPassword 'android'
+            }
+        }
+    }
+    buildTypes {
+        debug { if (localKey.exists()) signingConfig signingConfigs.localTest }
+        release { if (localKey.exists()) signingConfig signingConfigs.localTest }
+    }
+    lint { checkReleaseBuilds false }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+dependencies {
+    implementation 'com.google.mlkit:translate:17.0.3'
+    testImplementation 'junit:junit:4.13.2'
+}
