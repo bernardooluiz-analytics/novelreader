@@ -1,0 +1,80 @@
+name: Publicar Novel Reader
+on:
+  push:
+    branches: [main]
+    paths: ['app/**', '*.gradle', 'gradle.properties', '.github/workflows/publicar.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: publicar-apk
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Preparar SDK e Gradle
+        shell: bash
+        run: |
+          set -euo pipefail
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;36.0.0"
+          curl -fsSL --retry 3 https://downloads.gradle.org/distributions/gradle-9.1.0-bin.zip -o "$RUNNER_TEMP/gradle.zip"
+          echo "a17ddd85a26b6a7f5ddb71ff8b05fc5104c0202c6e64782429790c933686c806  $RUNNER_TEMP/gradle.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP"
+          printf '%s\n' "$GITHUB_REPOSITORY" > app/src/main/assets/channel.txt
+          if [[ "${{ github.event.repository.private }}" == "false" ]]; then echo public; else echo private; fi >> app/src/main/assets/channel.txt
+          "$RUNNER_TEMP/gradle-9.1.0/bin/gradle" --no-daemon :app:assembleRelease
+      - uses: actions/upload-artifact@v7
+        with:
+          name: android
+          path: app/build/outputs/apk/release/app-release-unsigned.apk
+          if-no-files-found: error
+          retention-days: 1
+  publicar:
+    if: github.ref == 'refs/heads/main' && vars.NR_SIGNED == 'yes'
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v6
+        with:
+          name: android
+      - name: Preparar assinatura
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;36.0.0"
+      - name: Assinar no ambiente isolado
+        shell: bash
+        env:
+          NR_KEY: ${{ secrets.NR_KEY }}
+          NR_PASS: ${{ secrets.NR_PASS }}
+        run: |
+          set -euo pipefail
+          umask 077
+          key="$RUNNER_TEMP/nr.jks"
+          trap 'rm -f "$key"' EXIT
+          test -n "$NR_KEY" && test -n "$NR_PASS" || exit 1
+          printf '%s' "$NR_KEY" | base64 -d > "$key"
+          unset NR_KEY
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          "$tools/apksigner" sign --ks "$key" --ks-key-alias test --ks-pass env:NR_PASS --key-pass env:NR_PASS --out NovelReader.apk app-release-unsigned.apk
+          "$tools/apksigner" verify NovelReader.apk
+      - name: Publicar versao
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          line=$("$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging NovelReader.apk | sed -n '1p')
+          [[ "$line" == "package: name='br.com.novelreader.teste' "* ]]
+          code=$(echo "$line" | sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p")
+          [[ "$code" =~ ^[0-9]+$ ]]
+          last=$(gh release list -R "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases --limit 100 --json tagName --jq '.[].tagName' | sed -n 's/^build-\([0-9]*\)$/\1/p' | sort -nr | sed -n '1p')
+          if (( code <= ${last:-0} )); then echo "Aumente versionCode para publicar outra versao."; exit 0; fi
+          gh release create "build-$code" NovelReader.apk --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Novel Reader · $code" --notes "Atualização do leitor para Android." --latest
