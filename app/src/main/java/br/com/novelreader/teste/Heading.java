@@ -15,6 +15,22 @@ final class Heading {
             .replaceAll("^[\\s:·|–—.\\-]+|[\\s:·|–—\\-]+$","");
         return (pt?"Capítulo ":"Chapter ")+number+(name.isEmpty()?"":". "+name);
     }
+    /** Sites often put only the number or the story name in the heading and leave the chapter title in the first line of the text. */
+    static String complete(String title,String number,String story,String text){
+        String plain="Chapter "+number;
+        if(number.isEmpty()||!title.startsWith(plain))return title;
+        String name=letters(title.substring(plain.length()));
+        if(!name.isEmpty()&&!name.equals(letters(story)))return title;
+        int end=text.indexOf("\n\n");
+        String first=end<0?"":text.substring(0,end).trim();
+        Matcher m=NUMBER.matcher(first);
+        if(first.length()<=200&&m.find()&&m.start()==0&&m.group(1).equals(number)){
+            String found=format(first,number,false);
+            if(!letters(found.substring(plain.length())).equals(letters(story)))return found;
+        }
+        return plain;
+    }
+    private static String letters(String s){return s.replaceAll("[^\\p{L}\\p{N}]+","").toLowerCase(java.util.Locale.ROOT);}
     static String stripRepeated(String source,String title){
         int end=source.indexOf("\n\n");
         if(end<0)return source;

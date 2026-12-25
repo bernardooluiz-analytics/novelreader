@@ -77,4 +77,17 @@ public class ReaderTest {
         assertTrue(new Reading.Place(9,1).in(pt)<pt.length());
         assertEquals(0,new Reading.Place(0,0).in(""));
     }
+    @Test public void tituloDoCapituloVemDoTextoQuandoFalta(){
+        String story="Strongest Hammer God",text="Chapter 184: The Old Forge\n\nHe lifted the hammer.";
+        String full="Chapter 184. The Old Forge";
+        for(String site:new String[]{"Chapter 184","Strongest Hammer God - Chapter 184","Strongest Hammer God 184"}){
+            String title=Heading.complete(Heading.format(site,"184",false),"184",story,text);
+            assertEquals(full,title);
+            assertEquals("He lifted the hammer.",Heading.stripRepeated(text,title));
+        }
+        assertEquals("Chapter 184. Real Title",Heading.complete("Chapter 184. Real Title","184",story,text));
+        assertEquals("Chapter 184",Heading.complete("Chapter 184","184",story,"He said Chapter 184 was over.\n\nMore."));
+        assertEquals("Chapter 184",Heading.complete("Chapter 184. "+story,"184",story,"No title here.\n\nMore."));
+        assertEquals("Prologue",Heading.complete("Prologue","",story,text));
+    }
 }
