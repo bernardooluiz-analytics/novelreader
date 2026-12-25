@@ -65,4 +65,16 @@ public class ReaderTest {
         assertEquals(0,Updater.build(Updater.REPO+"/releases"));
         assertEquals(0,Updater.build(null));
     }
+    @Test public void lugarSobreviveATrocaDeIdioma(){
+        String en="Chapter 1\n\nShort one.\n\nFirst half here. Second half here.";
+        String pt="Capítulo 1\n\nUm parágrafo bem mais comprido.\n\nA primeira metade aqui. A segunda metade aqui.";
+        Reading.Place p=Reading.Place.of(en,en.indexOf("Second"));
+        assertEquals(2,p.paragraph);
+        Sentences s=new Sentences(pt,true);
+        assertTrue(pt.substring(s.starts[s.at(p.in(pt)+2)]).startsWith("A segunda"));
+        assertEquals(en.indexOf("Second"),p.in(en));
+        assertEquals(pt.indexOf("Um"),Reading.Place.of(en,en.indexOf("Short")).in(pt));
+        assertTrue(new Reading.Place(9,1).in(pt)<pt.length());
+        assertEquals(0,new Reading.Place(0,0).in(""));
+    }
 }
