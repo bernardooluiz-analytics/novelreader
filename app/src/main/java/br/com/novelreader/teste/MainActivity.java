@@ -31,7 +31,11 @@ public final class MainActivity extends Activity implements SpeechService.Listen
     private final Handler main=new Handler(Looper.getMainLooper());
     private Translator translator;
     private String extractor="", currentUrl=INITIAL, requestedUrl=INITIAL, chapterTitle="", original="", translated="", next="", prev="", translatedFor="";
-    private int generation=0,layoutTicket=0,anchor=0;
+    private int generation=0,layoutTicket=0;
+    private static final Reading.Place TOP=new Reading.Place(0,0);
+    private Reading.Place anchor=TOP,audioPlace;
+    /** Where the last render left the page. While it has not moved, the exact place is kept instead of measured again. */
+    private int placedAt=-1;
     private String shown="",anchorKey="";
     private String englishHeading="",portugueseHeading="",chapterNumber="";
     private String heading(){
@@ -48,22 +52,24 @@ public final class MainActivity extends Activity implements SpeechService.Listen
     private final LinkedHashMap<String,String> recentTranslations=new LinkedHashMap<>();
     private String visibleText(){return Reading.visible(preferPt,original,translated);}
     private void saveReading(){
-        if(!readerMode||positioning||shown.isEmpty()||body.getLayout()==null||anchorKey.isEmpty())return;
+        if(!readerMode||positioning||shown.isEmpty()||body.getLayout()==null)return;
         android.text.Layout layout=body.getLayout();
-        int line=layout.getLineForVertical(Math.max(0,scroll.getScrollY()-body.getTotalPaddingTop()));
-        int index=Math.max(0,layout.getLineStart(line));
-        anchor=Reading.para(shown,index);
-        getPreferences(MODE_PRIVATE).edit().putInt(anchorKey,Math.max(0,anchor-1)).apply();
+        if(scroll.getScrollY()!=placedAt){
+            int line=layout.getLineForVertical(Math.max(0,scroll.getScrollY()-body.getTotalPaddingTop()));
+            anchor=scroll.getScrollY()<=0?TOP:Reading.Place.of(shown,Math.max(0,layout.getLineStart(line)));
+            placedAt=scroll.getScrollY();
+        }
+        if(!anchorKey.isEmpty())getPreferences(MODE_PRIVATE).edit().putInt(anchorKey,Math.max(0,anchor.paragraph-1)).apply();
     }
     private void resetReading(){
         cancelGemini();byGemini=false;lastIssue="";englishHeading="";portugueseHeading="";chapterNumber="";requestedStart=carry?0:-1;followNow();
         SpeechService.cancelPending();
-        saveReading();layoutTicket++;positioning=false;anchorKey="";shown="";anchor=0;
+        saveReading();layoutTicket++;positioning=false;anchorKey="";shown="";anchor=TOP;audioPlace=null;placedAt=-1;
     }
     private void restoreReading(){
         anchorKey="paragraph:"+currentUrl;
-        anchor=getPreferences(MODE_PRIVATE).getInt(anchorKey,0);
-        if(anchor>0)anchor++;
+        int paragraph=getPreferences(MODE_PRIVATE).getInt(anchorKey,0);
+        anchor=paragraph>0?new Reading.Place(paragraph+1,0):TOP;
         String hit=enabled()?null:recentTranslations.get(original);
         if(hit!=null){translated=hit;translatedFor=original;}
     }
@@ -115,9 +121,16 @@ public final class MainActivity extends Activity implements SpeechService.Listen
     }
     private void line(LinearLayout root){View v=new View(this);v.setBackgroundColor(LINE);root.addView(v,new LinearLayout.LayoutParams(-1,dp(1)));}
     private void buildUi(){
-        LinearLayout root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setBackgroundColor(PAPER);
-        getWindow().setStatusBarColor(PAPER);getWindow().setNavigationBarColor(PAPER);
-        getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+        FrameLayout root=new FrameLayout(this);root.setBackgroundColor(PAPER);
+        getWindow().setStatusBarColor(Color.TRANSPARENT);getWindow().setNavigationBarColor(Color.TRANSPARENT);
+        if(Build.VERSION.SDK_INT>=28){
+            WindowManager.LayoutParams window=getWindow().getAttributes();
+            window.layoutInDisplayCutoutMode=WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+            getWindow().setAttributes(window);
+        }
+        if(Build.VERSION.SDK_INT>=29)getWindow().setNavigationBarContrastEnforced(false);
+        getWindow().getDecorView().setSystemUiVisibility(SCREEN);
+        topBar=bar();bottomBar=bar();
         LinearLayout header=row();header.setPadding(dp(4),0,dp(4),0);
         icon(header,"back","Voltar no navegador",44,()->{if(readerMode)leaveReader();else if(browser.canGoBack())browser.goBack();});
         LinearLayout labels=new LinearLayout(this);labels.setOrientation(LinearLayout.VERTICAL);labels.setGravity(Gravity.CENTER_VERTICAL);
@@ -131,10 +144,66 @@ public final class MainActivity extends Activity implements SpeechService.Listen
         language.setOnClickListener(v->changeLanguage());
         modeButton=icon(header,"book","Alternar página e modo leitura",44,this::toggleMode);
         icon(header,"more","Opções do leitor",42,this::menu);
-        root.addView(header,new LinearLayout.LayoutParams(-1,dp(49)));line(root);
-        content=new FrameLayout(this);
+        topBar.addView(header,new LinearLayout.LayoutParams(-1,dp(49)));line(topBar);
+        content=new FrameLayout(this);root.addView(content,new FrameLayout.LayoutParams(-1,-1));
         createBrowser();
         buildReader(root);
+    }
+    private static final int SCREEN=View.SYSTEM_UI_FLAG_LAYOUT_STABLE|View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN|View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+        |View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+    private static final int HIDDEN=View.SYSTEM_UI_FLAG_FULLSCREEN|View.SYSTEM_UI_FLAG_HIDE_NAVIGATION|View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY;
+    /** The bars float over the page, so hiding them never moves the text. */
+    private LinearLayout topBar,bottomBar;
+    private int topSpace,bottomSpace,keyboard;
+    private boolean immersed;
+    private long revealedAt;
+    private LinearLayout bar(){
+        LinearLayout b=new LinearLayout(this);b.setOrientation(LinearLayout.VERTICAL);b.setBackgroundColor(PAPER);b.setClickable(true);return b;
+    }
+    private WindowInsets fitScreen(View root,WindowInsets insets){
+        int left=insets.getStableInsetLeft(),right=insets.getStableInsetRight(),above=insets.getStableInsetTop(),below=insets.getStableInsetBottom();
+        if(Build.VERSION.SDK_INT>=28&&insets.getDisplayCutout()!=null){
+            DisplayCutout cut=insets.getDisplayCutout();
+            left=Math.max(left,cut.getSafeInsetLeft());right=Math.max(right,cut.getSafeInsetRight());
+            above=Math.max(above,cut.getSafeInsetTop());below=Math.max(below,cut.getSafeInsetBottom());
+        }
+        root.setPadding(left,0,right,0);
+        topBar.setPadding(0,above,0,0);bottomBar.setPadding(0,0,0,below);
+        topSpace=above+dp(49)+dp(1);bottomSpace=below+dp(1)+dp(6)+dp(56);
+        keyboard=insets.getSystemWindowInsetBottom()>below?insets.getSystemWindowInsetBottom():0;
+        scroll.setPadding(dp(22),topSpace+dp(16),dp(22),bottomSpace+dp(28));
+        placeBrowser();
+        return Build.VERSION.SDK_INT>=30?WindowInsets.CONSUMED:insets.consumeSystemWindowInsets();
+    }
+    /** The original page is not a reading page: it stays between the bars and above the keyboard. */
+    private void placeBrowser(){
+        FrameLayout.LayoutParams place=new FrameLayout.LayoutParams(-1,-1);
+        place.topMargin=topSpace;place.bottomMargin=Math.max(bottomSpace,keyboard);
+        browser.setLayoutParams(place);
+    }
+    private int viewTop(){return scroll.getScrollY()+(immersed?0:topSpace);}
+    private int viewHeight(){return scroll.getHeight()-(immersed?0:topSpace+bottomSpace);}
+    private boolean atEnd(){
+        return scroll.getScrollY()>=body.getHeight()+scroll.getPaddingTop()+scroll.getPaddingBottom()-scroll.getHeight();
+    }
+    /** Full screen while reading: only the text stays on the screen. */
+    private void immerse(boolean hide){
+        if(hide&&(!readerMode||shown.isEmpty()||positioning||atEnd()
+            ||((android.view.accessibility.AccessibilityManager)getSystemService(ACCESSIBILITY_SERVICE)).isTouchExplorationEnabled()))return;
+        if(immersed==hide)return;
+        immersed=hide;
+        if(!hide)revealedAt=SystemClock.uptimeMillis();
+        getWindow().getDecorView().setSystemUiVisibility(hide?SCREEN|HIDDEN:SCREEN);
+        slide(topBar,hide?-topSpace:0);slide(bottomBar,hide?bottomSpace:0);
+        SharedPreferences pref=getPreferences(MODE_PRIVATE);
+        if(hide&&!pref.getBoolean("full_hint",false)){
+            pref.edit().putBoolean("full_hint",true).apply();
+            Toast.makeText(this,"Tela cheia. Para ver os menus, role um pouco para cima ou toque na margem.",Toast.LENGTH_LONG).show();
+        }
+    }
+    private void slide(View bar,int distance){
+        bar.setVisibility(View.VISIBLE);
+        bar.animate().translationY(distance).setDuration(180).withEndAction(()->{if(immersed)bar.setVisibility(View.INVISIBLE);});
     }
     /** Also used to rebuild the page when Android kills the browser process to free memory. */
     private void createBrowser(){
@@ -183,7 +252,7 @@ public final class MainActivity extends Activity implements SpeechService.Listen
                 if(r.isForMainFrame()&&!reading()&&code>=500&&code!=503)pageFailed("O site está fora do ar ("+code+")");
             }
         });
-        content.addView(browser,0,new FrameLayout.LayoutParams(-1,-1));
+        content.addView(browser,0);placeBrowser();
     }
     private final Runnable reload=()->{if(!destroyed&&carry&&original.isEmpty())browser.loadUrl(requestedUrl);};
     /** While listening, temporary failures are retried before giving up. */
@@ -212,23 +281,34 @@ public final class MainActivity extends Activity implements SpeechService.Listen
         showBrowser();setState("Página original");
         if(reload){stale=false;stay=true;browser.loadUrl(currentUrl);}
     }
-    private void buildReader(LinearLayout root){
+    private void buildReader(FrameLayout root){
         scroll=new ScrollView(this){
-            float origin;
+            float origin,turn;
             @Override public boolean dispatchTouchEvent(MotionEvent e){
                 int action=e.getActionMasked();
-                if(action==MotionEvent.ACTION_DOWN)origin=e.getY();
+                if(action==MotionEvent.ACTION_DOWN)origin=turn=e.getY();
                 if(action==MotionEvent.ACTION_MOVE&&Math.abs(origin-e.getY())>ViewConfiguration.get(getContext()).getScaledTouchSlop()){
                     following=false;centerRequested=false;
+                    // Reading on hides the bars. Going back a little shows them.
+                    turn=immersed?Math.min(turn,e.getY()):Math.max(turn,e.getY());
+                    if(Math.abs(e.getY()-turn)>dp(32)&&!body.hasSelection()){immerse(!immersed);turn=e.getY();}
                 }
                 return super.dispatchTouchEvent(e);
             }
+            /** The selectable text asks to show its invisible cursor whenever the layout changes, which threw the page back to the start. */
+            @Override public boolean requestChildRectangleOnScreen(View child,Rect area,boolean immediate){
+                return body.hasSelection()&&super.requestChildRectangleOnScreen(child,area,immediate);
+            }
         };scroll.setFillViewport(true);scroll.setVisibility(View.GONE);
-        scroll.setClipToPadding(false);scroll.setPadding(dp(22),dp(16),dp(22),dp(28));scroll.setBackgroundColor(dark?0xff1b1b1b:PAPER);
+        scroll.setClipToPadding(false);scroll.setBackgroundColor(dark?0xff1b1b1b:PAPER);
         body=text("",readingSize,dark?0xffe8e2d7:INK);body.setTypeface(Typeface.create("serif",Typeface.NORMAL));body.setTextIsSelectable(true);body.setLineSpacing(dp(4),1.10f);body.setTextSize(readingSize);
         enableJump();
         scroll.addView(body,new ScrollView.LayoutParams(-1,-2));content.addView(scroll,new FrameLayout.LayoutParams(-1,-1));
-        root.addView(content,new LinearLayout.LayoutParams(-1,0,1));line(root);
+        scroll.setOnScrollChangeListener((v,x,y,oldX,oldY)->{
+            if(readerMode&&!positioning&&!shown.isEmpty())showProgress();
+            if(immersed&&y>oldY&&atEnd())immerse(false);
+        });
+        line(bottomBar);
         returnButton=new Glyph("up","Voltar à narração");
         returnButton.setVisibility(View.GONE);
         returnButton.setOnClickListener(v->{followNow();centerRequested=true;track();});
@@ -238,7 +318,7 @@ public final class MainActivity extends Activity implements SpeechService.Listen
         meter=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
         meter.setMax(1000);meter.setProgressTintList(ColorStateList.valueOf(0xff287adb));
         meter.setContentDescription("Progresso do capítulo");
-        root.addView(meter,new LinearLayout.LayoutParams(-1,dp(6)));
+        bottomBar.addView(meter,new LinearLayout.LayoutParams(-1,dp(6)));
         LinearLayout controls=row();controls.setPadding(dp(6),0,dp(6),0);controls.setBackgroundColor(PAPER);
         previousButton=icon(controls,"previous","Capítulo anterior",52,()->navigate(-1,false));
         icon(controls,"refresh","Recarregar capítulo",44,()->{if(original.isEmpty()){failedPage=false;browser.reload();}else load(currentUrl,false);});
@@ -251,7 +331,10 @@ public final class MainActivity extends Activity implements SpeechService.Listen
         icon(controls,"stop","Parar narração",44,()->{SpeechService.cancelPending();queuedPlay=false;carry=false;requestedStart=-1;SpeechService s=SpeechService.active();if(s!=null)s.stopReading();updateMedia();});
         controls.addView(new View(this),new LinearLayout.LayoutParams(0,1,1));
         nextButton=icon(controls,"next","Próximo capítulo",52,()->navigate(1,false));
-        root.addView(controls,new LinearLayout.LayoutParams(-1,dp(56)));
+        bottomBar.addView(controls,new LinearLayout.LayoutParams(-1,dp(56)));
+        root.addView(topBar,new FrameLayout.LayoutParams(-1,-2,Gravity.TOP));
+        root.addView(bottomBar,new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM));
+        root.setOnApplyWindowInsetsListener(this::fitScreen);
         setContentView(root);updateMedia();
     }
     private void setState(String s){state.setText(s);}
@@ -308,21 +391,45 @@ public final class MainActivity extends Activity implements SpeechService.Listen
             }).show();
     }
     private int visibleStart(){
-        if(positioning||body.getLayout()==null)return Reading.start(shown,anchor);
+        if(positioning||body.getLayout()==null)return anchor.in(shown);
         if(scroll.getScrollY()<=0)return 0;
         android.text.Layout l=body.getLayout();
         int line=l.getLineForVertical(Math.max(0,scroll.getScrollY()-body.getTotalPaddingTop()));
         return words.first(l.getLineStart(line));
     }
+    private boolean audioVisible(int offset){
+        android.text.Layout l=body.getLayout();
+        if(l==null||offset>shown.length())return false;
+        int line=l.getLineForOffset(offset),padding=scroll.getPaddingTop()+body.getTotalPaddingTop();
+        return Words.direction(padding+l.getLineTop(line),padding+l.getLineBottom(line),viewTop(),viewHeight())==0;
+    }
+    /** After a change of language the narration goes on from the same sentence, unless the reader moved away from it. */
+    private int resumeStart(){
+        if(audioPlace!=null){
+            int k=sentences.at(audioPlace.in(shown));
+            if(k>=0&&(positioning||audioVisible(sentences.starts[k])))return sentences.starts[k];
+        }
+        return visibleStart();
+    }
+    /** Moves at once. Asking twice also ends any scroll animation, which would drag the page back afterwards. */
+    private void jumpTo(int y){
+        scroll.smoothScrollTo(0,y);scroll.smoothScrollTo(0,y);
+    }
     private void enableJump(){
         GestureDetector taps=new GestureDetector(this,new GestureDetector.SimpleOnGestureListener(){
             String tappedText;
             int ticket;
+            boolean selected;
             @Override public boolean onDown(MotionEvent e){
-                ticket=layoutTicket;tappedText=shown;return true;
+                ticket=layoutTicket;tappedText=shown;selected=body.hasSelection();return true;
             }
             @Override public boolean onSingleTapConfirmed(MotionEvent e){
-                if(ticket!=layoutTicket||shown!=tappedText||!readerMode||positioning||shown.isEmpty()||body.hasSelection())return false;
+                if(ticket!=layoutTicket||shown!=tappedText||!readerMode||positioning||shown.isEmpty()||selected||body.hasSelection())return false;
+                if(!listenFrom(e))immerse(!immersed);
+                return true;
+            }
+            /** With the narration open, touching a word reads from it. Any other touch shows or hides the bars. */
+            private boolean listenFrom(MotionEvent e){
                 SpeechService s=SpeechService.active();
                 if(s==null||!s.isFor(chapterTitle,currentUrl,preferPt,shown))return false;
                 android.text.Layout l=body.getLayout();
@@ -345,6 +452,22 @@ public final class MainActivity extends Activity implements SpeechService.Listen
         });
         body.setOnTouchListener((v,event)->{
             taps.onTouchEvent(event);return false;
+        });
+        GestureDetector margin=new GestureDetector(this,new GestureDetector.SimpleOnGestureListener(){
+            @Override public boolean onSingleTapUp(MotionEvent e){
+                if(e.getX()>=scroll.getPaddingLeft()&&e.getX()<=scroll.getWidth()-scroll.getPaddingRight())return false;
+                immerse(!immersed);return true;
+            }
+        });
+        scroll.setOnTouchListener(new View.OnTouchListener(){
+            boolean whole;
+            @Override public boolean onTouch(View v,MotionEvent event){
+                // A drag that started on the text arrives here without its beginning and is not a tap.
+                if(event.getActionMasked()==MotionEvent.ACTION_DOWN)whole=true;
+                if(whole)margin.onTouchEvent(event);
+                if(event.getActionMasked()==MotionEvent.ACTION_UP||event.getActionMasked()==MotionEvent.ACTION_CANCEL)whole=false;
+                return false;
+            }
         });
     }
     private android.text.style.ForegroundColorSpan mark;
@@ -372,21 +495,22 @@ public final class MainActivity extends Activity implements SpeechService.Listen
         int padding=scroll.getPaddingTop()+body.getTotalPaddingTop();
         int top=padding+l.getLineTop(l.getLineForOffset(from));
         int bottom=padding+l.getLineBottom(l.getLineForOffset(to-1));
-        int y=scroll.getScrollY(),height=scroll.getHeight();
+        int y=viewTop(),height=viewHeight(),covered=y-scroll.getScrollY();
         int off=Words.direction(top,bottom,y,height);
         if(centerRequested){
-            centerRequested=false;
-            scroll.fling(0);
-            scroll.scrollTo(0,Math.max(0,(top+bottom-height)/2));
+            centerRequested=false;scrollingUntil=SystemClock.uptimeMillis()+320;
+            jumpTo(Math.max(0,(top+bottom-height)/2-covered));
             showReturn(0);return;
         }
         if(!following||!playing){showReturn(off);return;}
         showReturn(0);
         if((off!=0||bottom>y+height*0.69f)&&SystemClock.uptimeMillis()>=scrollingUntil){
             scrollingUntil=SystemClock.uptimeMillis()+320;
-            int target=off<0?top-height/3:bottom-(int)(height*0.66f);
-            int limit=body.getHeight()+scroll.getPaddingTop()+scroll.getPaddingBottom()-height;
-            if(target<y||y<limit)scroll.smoothScrollTo(0,Math.max(0,target));
+            int target=(off<0?top-height/3:bottom-(int)(height*0.66f))-covered;
+            if(target<scroll.getScrollY()||!atEnd()){
+                scroll.smoothScrollTo(0,Math.max(0,target));
+                if(off>=0&&SystemClock.uptimeMillis()-revealedAt>6000)immerse(true);
+            }
         }
     }
 
@@ -398,6 +522,11 @@ public final class MainActivity extends Activity implements SpeechService.Listen
             main.postDelayed(this,readerMode&&active!=null&&active.wantsPlayback()?50:220);
         }
     };
+    /** The blue bar tells how far the page has been read, wherever the narration is. */
+    private void showProgress(){
+        int range=body.getHeight()+scroll.getPaddingTop()+scroll.getPaddingBottom()-scroll.getHeight();
+        meter.setProgress(range<=0?1000:(int)(1000L*scroll.getScrollY()/range));
+    }
     private void track(){
         if(!readerMode||shown.isEmpty()){showReturn(0);meter.setProgress(0);return;}
         if(positioning||!(body.getText() instanceof android.text.Spannable))return;
@@ -405,8 +534,7 @@ public final class MainActivity extends Activity implements SpeechService.Listen
         SpeechService s=SpeechService.active();
         boolean audio=s!=null&&s.isFor(chapterTitle,currentUrl,preferPt,shown);
         int pos=audio?Math.min(shown.length(),s.offset()):0;
-        int range=body.getHeight()+scroll.getPaddingTop()+scroll.getPaddingBottom()-scroll.getHeight();
-        meter.setProgress(audio?(int)(1000L*pos/shown.length()):range<=0?1000:(int)(1000L*scroll.getScrollY()/range));
+        showProgress();
         int word=audio&&pos<shown.length()?words.at(pos):-1;
         if(word<0){showReturn(0);centerRequested=false;}
         if(word==marked){
@@ -623,7 +751,7 @@ public final class MainActivity extends Activity implements SpeechService.Listen
                 case 7:historyDialog();break;
                 case 8:
                     if(original.isEmpty()){toast("Abra um capítulo primeiro.");break;}
-                    requestedStart=0;followNow();anchor=0;scroll.scrollTo(0,0);
+                    requestedStart=0;followNow();anchor=TOP;placedAt=-1;scroll.scrollTo(0,0);
                     SpeechService active=SpeechService.active();
                     if(active!=null)active.navigationFailed();
                     if(!readerMode)showReader();
@@ -690,7 +818,7 @@ public final class MainActivity extends Activity implements SpeechService.Listen
             SpeechService a=SpeechService.active();if(a!=null)a.stopReading();
         }
         language.setText(original.isEmpty()?(preferPt?"PT":"EN"):"EN");
-        showReturn(0);readerMode=false;scroll.setVisibility(View.GONE);modeButton.setSymbol("book");updateMedia();}
+        immerse(false);showReturn(0);readerMode=false;scroll.setVisibility(View.GONE);modeButton.setSymbol("book");updateMedia();}
     private void showReader(){
         if(original.trim().isEmpty())return;
         readerMode=true;scroll.setVisibility(View.VISIBLE);modeButton.setSymbol("globe");render(false);updateMedia();
@@ -741,7 +869,7 @@ public final class MainActivity extends Activity implements SpeechService.Listen
     private void render(boolean maintain){
         if(!readerMode)return;
         if(maintain)saveReading();
-        if(requestedStart==0)anchor=0;
+        if(requestedStart==0)anchor=TOP;
         final int ticket=++layoutTicket;
         chapterTitle=heading();shown=pageText();
         language.setText(preferPt?"PT":"EN");language.setTextColor(preferPt?ACCENT:SECOND);
@@ -758,8 +886,8 @@ public final class MainActivity extends Activity implements SpeechService.Listen
             if(ticket!=layoutTicket||destroyed)return;
             android.text.Layout l=body.getLayout();
             if(l!=null){
-                int offset=anchor==0?0:Reading.start(shown,anchor);
-                scroll.scrollTo(0,l.getLineTop(l.getLineForOffset(offset)));
+                jumpTo(l.getLineTop(l.getLineForOffset(anchor.in(shown))));
+                placedAt=scroll.getScrollY();
             }
             positioning=false;
         });
@@ -767,6 +895,10 @@ public final class MainActivity extends Activity implements SpeechService.Listen
     private void changeLanguage(){
         SpeechService.cancelPending();
         SpeechService service=SpeechService.active();
+        // A start request that was abandoned must not pull the page back to the beginning.
+        if(!carry&&!queuedPlay)requestedStart=-1;
+        if(readerMode&&service!=null&&service.isFor(chapterTitle,currentUrl,preferPt,shown))
+            audioPlace=audioVisible(service.offset())?Reading.Place.of(shown,Math.min(shown.length(),service.offset())):null;
         if(!readerMode&&!original.isEmpty())preferPt=true;else preferPt=!preferPt;
         getPreferences(MODE_PRIVATE).edit().putBoolean("prefer_pt",preferPt).apply();
         language.setText(preferPt?"PT":"EN");
@@ -862,8 +994,8 @@ public final class MainActivity extends Activity implements SpeechService.Listen
         if(preferPt&&translated.trim().isEmpty()){translate();updateMedia();return;}
         boolean pt=preferPt;String content=shown;
         if(content.isEmpty())return;
-        int begin=requestedStart>=0?requestedStart:visibleStart();
-        followNow();marked=-2;
+        int begin=requestedStart>=0?requestedStart:resumeStart();
+        audioPlace=null;followNow();marked=-2;
         SpeechService s=SpeechService.active();
         if(carry){
             carry=false;queuedPlay=false;requestedStart=-1;
@@ -897,7 +1029,7 @@ public final class MainActivity extends Activity implements SpeechService.Listen
         }
     }
     @Override protected void onPause(){saveReading();foreground=false;main.removeCallbacks(tick);super.onPause();}
-    @Override public void onBackPressed(){if(readerMode)leaveReader();else if(browser.canGoBack())browser.goBack();else super.onBackPressed();}
+    @Override public void onBackPressed(){if(immersed)immerse(false);else if(readerMode)leaveReader();else if(browser.canGoBack())browser.goBack();else super.onBackPressed();}
     @Override protected void onDestroy(){
         destroyed=true;cancelGemini();closeSample();main.removeCallbacksAndMessages(null);SpeechService.detach(this);
         if(translator!=null)translator.close();if(browser!=null)browser.destroy();super.onDestroy();

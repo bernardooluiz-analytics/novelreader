@@ -45,6 +45,23 @@ final class Reading {
         }
         return pos;
     }
+    /** A place in the chapter that survives the change of language: the paragraph and how far into it. */
+    static final class Place{
+        final int paragraph;final float within;
+        Place(int paragraph,float within){this.paragraph=paragraph;this.within=within;}
+        static Place of(String text,int offset){
+            int number=para(text,offset),from=start(text,number),length=end(text,from)-from;
+            return new Place(number,length<=0?0:Math.max(0,Math.min(1,(offset-from)/(float)length)));
+        }
+        int in(String text){
+            int from=start(text,paragraph),length=end(text,from)-from;
+            return from+Math.min(Math.max(0,length-1),Math.round(within*length));
+        }
+        private static int end(String text,int from){
+            int k=text.indexOf("\n\n",from);
+            return k<0?text.length():k;
+        }
+    }
     static boolean matches(String current,String candidate,boolean pt,boolean desired,String text,String target){
         return current.equals(candidate)&&pt==desired&&!target.isEmpty()&&text.equals(target);
     }
