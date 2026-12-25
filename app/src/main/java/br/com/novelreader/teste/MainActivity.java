@@ -22,11 +22,29 @@ import java.util.regex.*;
 /** The original site is loaded normally. Only visible story text is copied into the reader. */
 public final class MainActivity extends Activity implements SpeechService.Listener {
     private static final String INITIAL="https://www.empirenovel.com/novel/strongest-hammer-god/184";
-    private static final int PAPER=0xfff8f5ee, INK=0xff282622, SECOND=0xff777168, LINE=0xffe5ded2, ACCENT=0xff526b50;
+    private int page,paper,card,ink,second,rule,accent;
+    private final List<View> rules=new ArrayList<>();
+    private void palette(){
+        page=dark?0xff1b1b1b:0xfff8f5ee;paper=dark?0xff252422:0xfff8f5ee;card=dark?0xff33312e:0xffeee8dc;
+        ink=dark?0xffe8e2d7:0xff282622;second=dark?0xffa8a196:0xff777168;rule=dark?0xff3b3834:0xffe5ded2;accent=dark?0xffa3c29d:0xff526b50;
+    }
+    private int screen(){return dark?SCREEN:SCREEN|View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;}
+    /** Paints the page and the bars with the colors of the chosen theme. */
+    private void applyTheme(){
+        palette();
+        View root=(View)topBar.getParent();root.setBackgroundColor(paper);
+        topBar.setBackgroundColor(paper);bottomBar.setBackgroundColor(paper);
+        for(View v:rules)v.setBackgroundColor(rule);
+        title.setTextColor(ink);story.setTextColor(second);state.setTextColor(second);
+        language.setTextColor(preferPt?accent:second);rateButton.setTextColor(accent);
+        scroll.setBackgroundColor(page);body.setTextColor(ink);marked=-2;
+        for(Glyph g:glyphs)g.invalidate();
+        getWindow().getDecorView().setSystemUiVisibility(immersed?screen()|HIDDEN:screen());
+    }
     private WebView browser;
     private FrameLayout content;
     private ScrollView scroll;
-    private TextView body, title, state, language;
+    private TextView body, story, title, state, language;
     private Glyph playButton, previousButton, nextButton, modeButton;
     private final Handler main=new Handler(Looper.getMainLooper());
     private Translator translator;
@@ -96,7 +114,7 @@ public final class MainActivity extends Activity implements SpeechService.Listen
         currentUrl=preferences.getString("last_url",INITIAL);
         preferPt=preferences.getBoolean("prefer_pt",true);
         readingSize=preferences.getFloat("font",19f);
-        dark=preferences.getBoolean("dark",false);
+        dark=preferences.getBoolean("dark",false);palette();
         extractor=asset("extract.js");ads=new AdBlock(asset("ads.txt"));
         buildUi();
         SpeechService.attach(this);
@@ -117,11 +135,11 @@ public final class MainActivity extends Activity implements SpeechService.Listen
     private TextView text(String s,float size,int color){TextView t=new TextView(this);t.setText(s);t.setTextSize(size);t.setTextColor(color);return t;}
     private GradientDrawable fill(int color,int corner){GradientDrawable d=new GradientDrawable();d.setColor(color);d.setCornerRadius(dp(corner));return d;}
     private Glyph icon(LinearLayout r,String symbol,String description,int width,Runnable click){
-        Glyph g=new Glyph(symbol,description);r.addView(g,new LinearLayout.LayoutParams(dp(width),dp(48)));g.setOnClickListener(v->click.run());return g;
+        Glyph g=new Glyph(symbol,description);glyphs.add(g);r.addView(g,new LinearLayout.LayoutParams(dp(width),dp(48)));g.setOnClickListener(v->click.run());return g;
     }
-    private void line(LinearLayout root){View v=new View(this);v.setBackgroundColor(LINE);root.addView(v,new LinearLayout.LayoutParams(-1,dp(1)));}
+    private void line(LinearLayout root){View v=new View(this);v.setBackgroundColor(rule);rules.add(v);root.addView(v,new LinearLayout.LayoutParams(-1,dp(1)));}
     private void buildUi(){
-        FrameLayout root=new FrameLayout(this);root.setBackgroundColor(PAPER);
+        FrameLayout root=new FrameLayout(this);root.setBackgroundColor(paper);
         getWindow().setStatusBarColor(Color.TRANSPARENT);getWindow().setNavigationBarColor(Color.TRANSPARENT);
         if(Build.VERSION.SDK_INT>=28){
             WindowManager.LayoutParams window=getWindow().getAttributes();
@@ -129,36 +147,42 @@ public final class MainActivity extends Activity implements SpeechService.Listen
             getWindow().setAttributes(window);
         }
         if(Build.VERSION.SDK_INT>=29)getWindow().setNavigationBarContrastEnforced(false);
-        getWindow().getDecorView().setSystemUiVisibility(SCREEN);
+        getWindow().getDecorView().setSystemUiVisibility(screen());
         topBar=bar();bottomBar=bar();
         LinearLayout header=row();header.setPadding(dp(4),0,dp(4),0);
         icon(header,"back","Voltar no navegador",44,()->{if(readerMode)leaveReader();else if(browser.canGoBack())browser.goBack();});
         LinearLayout labels=new LinearLayout(this);labels.setOrientation(LinearLayout.VERTICAL);labels.setGravity(Gravity.CENTER_VERTICAL);
-        title=text("Novel Reader",15,INK);title.setSingleLine(true);title.setEllipsize(android.text.TextUtils.TruncateAt.END);title.setTypeface(null,Typeface.BOLD);
-        state=text("",11,SECOND);state.setSingleLine(true);state.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        labels.addView(title);labels.addView(state);labels.setOnClickListener(v->chapterPicker());
+        title=text("Novel Reader",15,ink);title.setMaxLines(3);title.setEllipsize(android.text.TextUtils.TruncateAt.END);title.setTypeface(null,Typeface.BOLD);
+        state=text("",11,second);state.setSingleLine(true);state.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        story=text("",11,second);story.setSingleLine(true);story.setEllipsize(android.text.TextUtils.TruncateAt.END);story.setVisibility(View.GONE);
+        labels.setPadding(0,dp(5),0,dp(5));labels.setMinimumHeight(dp(48));
+        labels.addView(story);labels.addView(title);labels.addView(state);labels.setOnClickListener(v->chapterPicker());
         labels.setContentDescription("Toque para escolher o capítulo ou outra novel");
-        header.addView(labels,new LinearLayout.LayoutParams(0,dp(48),1));
-        language=text("PT",13,ACCENT);language.setGravity(Gravity.CENTER);language.setTypeface(null,Typeface.BOLD);
+        header.addView(labels,new LinearLayout.LayoutParams(0,-2,1));
+        language=text("PT",13,accent);language.setGravity(Gravity.CENTER);language.setTypeface(null,Typeface.BOLD);
         language.setContentDescription("Alternar Português e inglês");header.addView(language,new LinearLayout.LayoutParams(dp(42),dp(48)));
         language.setOnClickListener(v->changeLanguage());
         modeButton=icon(header,"book","Alternar página e modo leitura",44,this::toggleMode);
         icon(header,"more","Opções do leitor",42,this::menu);
-        topBar.addView(header,new LinearLayout.LayoutParams(-1,dp(49)));line(topBar);
+        header.setMinimumHeight(dp(49));topBar.addView(header,new LinearLayout.LayoutParams(-1,-2));line(topBar);
+        headerHeight=dp(49)+dp(1);
+        topBar.addOnLayoutChangeListener((v,l,t,r,b,oldL,oldT,oldR,oldB)->{
+            int height=b-t-topBar.getPaddingTop();
+            if(height!=headerHeight){headerHeight=height;topBar.post(this::fitBars);}
+        });
         content=new FrameLayout(this);root.addView(content,new FrameLayout.LayoutParams(-1,-1));
         createBrowser();
         buildReader(root);
     }
-    private static final int SCREEN=View.SYSTEM_UI_FLAG_LAYOUT_STABLE|View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN|View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-        |View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+    private static final int SCREEN=View.SYSTEM_UI_FLAG_LAYOUT_STABLE|View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN|View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION;
     private static final int HIDDEN=View.SYSTEM_UI_FLAG_FULLSCREEN|View.SYSTEM_UI_FLAG_HIDE_NAVIGATION|View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY;
     /** The bars float over the page, so hiding them never moves the text. */
     private LinearLayout topBar,bottomBar;
-    private int topSpace,bottomSpace,keyboard;
+    private int topSpace,bottomSpace,keyboard,headerHeight;
     private boolean immersed;
     private long revealedAt;
     private LinearLayout bar(){
-        LinearLayout b=new LinearLayout(this);b.setOrientation(LinearLayout.VERTICAL);b.setBackgroundColor(PAPER);b.setClickable(true);return b;
+        LinearLayout b=new LinearLayout(this);b.setOrientation(LinearLayout.VERTICAL);b.setBackgroundColor(paper);b.setClickable(true);return b;
     }
     private WindowInsets fitScreen(View root,WindowInsets insets){
         int left=insets.getStableInsetLeft(),right=insets.getStableInsetRight(),above=insets.getStableInsetTop(),below=insets.getStableInsetBottom();
@@ -169,11 +193,17 @@ public final class MainActivity extends Activity implements SpeechService.Listen
         }
         root.setPadding(left,0,right,0);
         topBar.setPadding(0,above,0,0);bottomBar.setPadding(0,0,0,below);
-        topSpace=above+dp(49)+dp(1);bottomSpace=below+dp(1)+dp(6)+dp(56);
+        bottomSpace=below+dp(1)+dp(6)+dp(56);
         keyboard=insets.getSystemWindowInsetBottom()>below?insets.getSystemWindowInsetBottom():0;
-        scroll.setPadding(dp(22),topSpace+dp(16),dp(22),bottomSpace+dp(28));
-        placeBrowser();
+        fitBars();
         return Build.VERSION.SDK_INT>=30?WindowInsets.CONSUMED:insets.consumeSystemWindowInsets();
+    }
+    /** The top bar grows with the chapter title. */
+    private void fitBars(){
+        topSpace=topBar.getPaddingTop()+headerHeight;
+        scroll.setPadding(dp(22),topSpace+dp(16),dp(22),bottomSpace+dp(28));
+        if(immersed)slide(topBar,-topSpace);
+        placeBrowser();
     }
     /** The original page is not a reading page: it stays between the bars and above the keyboard. */
     private void placeBrowser(){
@@ -193,7 +223,7 @@ public final class MainActivity extends Activity implements SpeechService.Listen
         if(immersed==hide)return;
         immersed=hide;
         if(!hide)revealedAt=SystemClock.uptimeMillis();
-        getWindow().getDecorView().setSystemUiVisibility(hide?SCREEN|HIDDEN:SCREEN);
+        getWindow().getDecorView().setSystemUiVisibility(hide?screen()|HIDDEN:screen());
         slide(topBar,hide?-topSpace:0);slide(bottomBar,hide?bottomSpace:0);
         SharedPreferences pref=getPreferences(MODE_PRIVATE);
         if(hide&&!pref.getBoolean("full_hint",false)){
@@ -300,8 +330,8 @@ public final class MainActivity extends Activity implements SpeechService.Listen
                 return body.hasSelection()&&super.requestChildRectangleOnScreen(child,area,immediate);
             }
         };scroll.setFillViewport(true);scroll.setVisibility(View.GONE);
-        scroll.setClipToPadding(false);scroll.setBackgroundColor(dark?0xff1b1b1b:PAPER);
-        body=text("",readingSize,dark?0xffe8e2d7:INK);body.setTypeface(Typeface.create("serif",Typeface.NORMAL));body.setTextIsSelectable(true);body.setLineSpacing(dp(4),1.10f);body.setTextSize(readingSize);
+        scroll.setClipToPadding(false);scroll.setBackgroundColor(page);
+        body=text("",readingSize,ink);body.setTypeface(typeface(getPreferences(MODE_PRIVATE).getString("face","serif")));body.setTextIsSelectable(true);body.setLineSpacing(dp(4),1.10f);body.setTextSize(readingSize);
         enableJump();
         scroll.addView(body,new ScrollView.LayoutParams(-1,-2));content.addView(scroll,new FrameLayout.LayoutParams(-1,-1));
         scroll.setOnScrollChangeListener((v,x,y,oldX,oldY)->{
@@ -319,10 +349,10 @@ public final class MainActivity extends Activity implements SpeechService.Listen
         meter.setMax(1000);meter.setProgressTintList(ColorStateList.valueOf(0xff287adb));
         meter.setContentDescription("Progresso do capítulo");
         bottomBar.addView(meter,new LinearLayout.LayoutParams(-1,dp(6)));
-        LinearLayout controls=row();controls.setPadding(dp(6),0,dp(6),0);controls.setBackgroundColor(PAPER);
+        LinearLayout controls=row();controls.setPadding(dp(6),0,dp(6),0);
         previousButton=icon(controls,"previous","Capítulo anterior",52,()->navigate(-1,false));
         icon(controls,"refresh","Recarregar capítulo",44,()->{if(original.isEmpty()){failedPage=false;browser.reload();}else load(currentUrl,false);});
-        rateButton=text(Words.label(rate()),15,ACCENT);rateButton.setGravity(Gravity.CENTER);
+        rateButton=text(Words.label(rate()),15,accent);rateButton.setGravity(Gravity.CENTER);
         rateButton.setTypeface(Typeface.DEFAULT_BOLD);rateButton.setSingleLine(true);
         rateButton.setContentDescription("Velocidade da narração");rateButton.setOnClickListener(v->speedMenu());
         controls.addView(rateButton,new LinearLayout.LayoutParams(dp(52),dp(48)));
@@ -339,6 +369,10 @@ public final class MainActivity extends Activity implements SpeechService.Listen
     }
     private void setState(String s){state.setText(s);}
     private void toast(String s){Toast.makeText(this,s,Toast.LENGTH_SHORT).show();}
+    private String storyName(){
+        List<String> path=Uri.parse(currentUrl).getPathSegments();
+        return path.size()<2||"Texto colado".equals(chapterTitle)?"":urlTitle(currentUrl).replaceFirst(" · [0-9]+$","");
+    }
     private String urlTitle(String url){
         List<String> p=Uri.parse(url).getPathSegments();if(p.size()>=2){
             String book=p.get(p.size()-2).replace('-',' ');String number=p.get(p.size()-1);
@@ -735,31 +769,158 @@ public final class MainActivity extends Activity implements SpeechService.Listen
             });
         },"NovelReader-Gemini").start();
     }
+    /** A panel that slides from the bottom, near the thumb. */
+    private Dialog sheet(LinearLayout box){
+        Dialog d=new Dialog(this);d.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        View handle=new View(this);handle.setBackground(fill(rule,2));
+        LinearLayout.LayoutParams grip=new LinearLayout.LayoutParams(dp(38),dp(4));grip.gravity=Gravity.CENTER_HORIZONTAL;grip.bottomMargin=dp(14);
+        box.addView(handle,0,grip);box.setPadding(dp(16),dp(10),dp(16),dp(14));
+        ScrollView page=new ScrollView(this);page.setVerticalScrollBarEnabled(false);page.addView(box);
+        d.setContentView(page);
+        GradientDrawable back=new GradientDrawable();back.setColor(paper);
+        float round=dp(22);back.setCornerRadii(new float[]{round,round,round,round,0,0,0,0});
+        Window window=d.getWindow();window.setBackgroundDrawable(back);window.setGravity(Gravity.BOTTOM);
+        window.setLayout(-1,-2);window.setWindowAnimations(android.R.style.Animation_InputMethod);
+        window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);window.setNavigationBarColor(paper);
+        if(!dark)window.getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+        return d;
+    }
+    private LinearLayout column(){LinearLayout c=new LinearLayout(this);c.setOrientation(LinearLayout.VERTICAL);return c;}
+    private android.graphics.drawable.Drawable pressable(int color,int corner){
+        return new android.graphics.drawable.RippleDrawable(ColorStateList.valueOf(dark?0x33ffffff:0x22000000),fill(color,corner),fill(0xffffffff,corner));
+    }
+    private Glyph picture(String symbol){
+        Glyph g=new Glyph(symbol,null);g.small=true;g.setClickable(false);g.setFocusable(false);g.setBackground(null);
+        g.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);return g;
+    }
+    private LinearLayout wide(Dialog[] open,String symbol,String name,String detail,Runnable action){
+        LinearLayout r=row();r.setPadding(dp(8),dp(6),dp(14),dp(6));r.setBackground(pressable(card,16));
+        r.addView(picture(symbol),new LinearLayout.LayoutParams(dp(48),dp(44)));
+        LinearLayout words=column();words.addView(text(name,15,ink));
+        TextView more=text(detail,12,second);more.setSingleLine(true);more.setEllipsize(android.text.TextUtils.TruncateAt.END);words.addView(more);
+        r.addView(words,new LinearLayout.LayoutParams(0,-2,1));
+        r.addView(picture("chevron"),new LinearLayout.LayoutParams(dp(20),dp(44)));
+        r.setOnClickListener(v->{open[0].dismiss();action.run();});
+        return r;
+    }
+    private void section(LinearLayout box,String name){
+        TextView t=text(name,12,second);t.setTypeface(Typeface.DEFAULT_BOLD);t.setPadding(dp(6),dp(14),0,dp(4));box.addView(t);
+    }
+    private void tile(LinearLayout r,Dialog[] open,String symbol,String name,Runnable action){
+        LinearLayout t=column();t.setGravity(Gravity.CENTER_HORIZONTAL);t.setPadding(dp(4),dp(8),dp(4),dp(8));t.setBackground(pressable(card,16));
+        t.addView(picture(symbol),new LinearLayout.LayoutParams(dp(44),dp(36)));
+        TextView label=text(name,12.5f,ink);label.setGravity(Gravity.CENTER);label.setMaxLines(2);t.addView(label);
+        t.setOnClickListener(v->{open[0].dismiss();action.run();});
+        LinearLayout.LayoutParams place=new LinearLayout.LayoutParams(0,-1,1);
+        if(r.getChildCount()>0)place.leftMargin=dp(8);
+        r.addView(t,place);
+    }
     private void menu(){
-        String[] labels={"Vozes PT · ouvir e escolher","Pronúncia dos nomes","Tradução · Gemini / local","Abrir outro endereço","Modo de leitura / página","Aumentar letra","Diminuir letra",dark?"Tema claro":"Tema escuro","Recarregar capítulo","Colar texto para ler","Continuar lendo","Ouvir do início","Buscar atualização · "+Updater.version(this)};
-        new AlertDialog.Builder(this).setItems(labels,(d,n)->{
-            switch(n-3){
-                case -3:chooseVoice();break;
-                case -2:namesDialog();break;
-                case -1:aiMenu();break;
-                case 0:addressDialog();break;case 1:toggleMode();break;
-                case 2:readingSize=Math.min(32,readingSize+2);body.setTextSize(readingSize);break;
-                case 3:readingSize=Math.max(14,readingSize-2);body.setTextSize(readingSize);break;
-                case 4:marked=-2;dark=!dark;scroll.setBackgroundColor(dark?0xff1b1b1b:PAPER);body.setTextColor(dark?0xffe8e2d7:INK);break;
-                case 5:load(currentUrl,false);break;
-                case 6:pasteText();break;
-                case 7:historyDialog();break;
-                case 8:
-                    if(original.isEmpty()){toast("Abra um capítulo primeiro.");break;}
-                    requestedStart=0;followNow();anchor=TOP;placedAt=-1;scroll.scrollTo(0,0);
-                    SpeechService active=SpeechService.active();
-                    if(active!=null)active.navigationFailed();
-                    if(!readerMode)showReader();
-                    carry=false;queuedPlay=true;maybePlay();break;
-                case 9:checkUpdate(true);break;
+        Dialog[] open=new Dialog[1];LinearLayout box=column();
+        String face=getPreferences(MODE_PRIVATE).getString("face","serif"),faceName="";
+        for(String[] f:FACES)if(f[0].equals(face))faceName=f[1];
+        box.addView(wide(open,"letters","Letra e tema",faceName+" · tamanho "+(int)readingSize+" · "+(dark?"escuro":"claro"),()->letterSheet(true)));
+        section(box,"Novels");LinearLayout r=row();
+        tile(r,open,"library","Continuar lendo",this::historyDialog);
+        tile(r,open,"link","Abrir endereço",this::addressDialog);
+        tile(r,open,"paste","Colar texto",this::pasteText);box.addView(r);
+        section(box,"Narração");r=row();
+        tile(r,open,"restart","Ouvir do início",this::listenFromStart);
+        tile(r,open,"voice","Escolher voz",this::chooseVoice);
+        tile(r,open,"names","Pronúncia",this::namesDialog);box.addView(r);
+        section(box,"Capítulo");r=row();
+        tile(r,open,"translate","Tradução",this::aiMenu);
+        tile(r,open,readerMode?"globe":"book",readerMode?"Página original":"Modo leitura",this::toggleMode);
+        tile(r,open,"refresh","Recarregar",()->load(currentUrl,false));box.addView(r);
+        LinearLayout update=wide(open,"download","Buscar atualização","Versão "+Updater.version(this),()->checkUpdate(true));
+        LinearLayout.LayoutParams last=new LinearLayout.LayoutParams(-1,-2);last.topMargin=dp(14);box.addView(update,last);
+        open[0]=sheet(box);open[0].show();
+    }
+    private void listenFromStart(){
+        if(original.isEmpty()){toast("Abra um capítulo primeiro.");return;}
+        requestedStart=0;followNow();anchor=TOP;placedAt=-1;scroll.scrollTo(0,0);
+        SpeechService active=SpeechService.active();
+        if(active!=null)active.navigationFailed();
+        if(!readerMode)showReader();
+        carry=false;queuedPlay=true;maybePlay();
+    }
+    private static final int SMALLEST=12,LARGEST=44;
+    private static final String[][] FACES={{"serif","Clássica"},{"literata.ttf","Literata"},{"lora.ttf","Lora"},{"sans-serif","Simples"},
+        {"atkinson.ttf","Atkinson"},{"sans-serif-condensed","Estreita"},{"monospace","Máquina"}};
+    private Typeface typeface(String face){
+        if(!face.endsWith(".ttf"))return Typeface.create(face,Typeface.NORMAL);
+        try{return Typeface.createFromAsset(getAssets(),"fonts/"+face);}
+        catch(RuntimeException e){return Typeface.create("serif",Typeface.NORMAL);}
+    }
+    /** Changes the letter and keeps the same passage on the screen. */
+    private void restyle(Runnable change){
+        saveReading();change.run();
+        if(readerMode&&!shown.isEmpty()){positioning=true;settle();}
+    }
+    /** Every choice shows at once on the page behind the panel, which is not darkened. */
+    private void letterSheet(boolean slide){
+        SharedPreferences pref=getPreferences(MODE_PRIVATE);LinearLayout box=column();
+        LinearLayout sizes=row();
+        TextView size=text("",15,ink);size.setGravity(Gravity.CENTER);
+        SeekBar bar=new SeekBar(this);bar.setMax(LARGEST-SMALLEST);bar.setProgress((int)readingSize-SMALLEST);
+        bar.setProgressTintList(ColorStateList.valueOf(accent));bar.setThumbTintList(ColorStateList.valueOf(accent));bar.setProgressBackgroundTintList(ColorStateList.valueOf(second));
+        bar.setContentDescription("Tamanho da letra");
+        TextView less=text("A",15,ink),more=text("A",25,ink);
+        less.setGravity(Gravity.CENTER);more.setGravity(Gravity.CENTER);
+        less.setContentDescription("Diminuir letra");more.setContentDescription("Aumentar letra");
+        less.setBackground(pressable(card,14));more.setBackground(pressable(card,14));
+        less.setOnClickListener(v->bar.setProgress(bar.getProgress()-1));more.setOnClickListener(v->bar.setProgress(bar.getProgress()+1));
+        sizes.addView(less,new LinearLayout.LayoutParams(dp(48),dp(48)));sizes.addView(bar,new LinearLayout.LayoutParams(0,dp(48),1));
+        sizes.addView(size,new LinearLayout.LayoutParams(dp(34),dp(48)));sizes.addView(more,new LinearLayout.LayoutParams(dp(48),dp(48)));
+        size.setText(String.valueOf((int)readingSize));
+        bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
+            @Override public void onStartTrackingTouch(SeekBar s){}
+            @Override public void onStopTrackingTouch(SeekBar s){}
+            @Override public void onProgressChanged(SeekBar s,int value,boolean user){
+                readingSize=SMALLEST+value;size.setText(String.valueOf((int)readingSize));
+                pref.edit().putFloat("font",readingSize).apply();
+                restyle(()->body.setTextSize(readingSize));
             }
-            getPreferences(MODE_PRIVATE).edit().putFloat("font",readingSize).putBoolean("dark",dark).apply();
-        }).show();
+        });
+        box.addView(sizes);
+        LinearLayout faces=row();List<View> chips=new ArrayList<>();
+        for(String[] face:FACES){
+            Typeface type=typeface(face[0]);
+            LinearLayout chip=column();chip.setGravity(Gravity.CENTER);
+            TextView sample=text("Aa",24,ink);sample.setTypeface(type);sample.setGravity(Gravity.CENTER);chip.addView(sample);
+            TextView name=text(face[1],12,second);name.setGravity(Gravity.CENTER);chip.addView(name);
+            chip.setTag(face[0]);chips.add(chip);
+            chip.setOnClickListener(v->{
+                pref.edit().putString("face",face[0]).apply();choose(chips,face[0]);
+                restyle(()->body.setTypeface(type));
+            });
+            LinearLayout.LayoutParams place=new LinearLayout.LayoutParams(dp(82),dp(72));place.rightMargin=dp(8);faces.addView(chip,place);
+        }
+        choose(chips,pref.getString("face","serif"));
+        HorizontalScrollView strip=new HorizontalScrollView(this);strip.setHorizontalScrollBarEnabled(false);strip.addView(faces);
+        LinearLayout.LayoutParams below=new LinearLayout.LayoutParams(-1,-2);below.topMargin=dp(12);box.addView(strip,below);
+        Dialog[] open=new Dialog[1];LinearLayout themes=row();List<View> pair=new ArrayList<>();
+        for(boolean night:new boolean[]{false,true}){
+            LinearLayout t=row();t.setGravity(Gravity.CENTER);t.addView(picture(night?"moon":"sun"),new LinearLayout.LayoutParams(dp(34),dp(48)));t.addView(text(night?"Escuro":"Claro",15,ink));
+            t.setTag(night);pair.add(t);
+            t.setOnClickListener(v->{
+                if(night==dark)return;
+                dark=night;pref.edit().putBoolean("dark",dark).apply();applyTheme();
+                open[0].dismiss();letterSheet(false);
+            });
+            LinearLayout.LayoutParams place=new LinearLayout.LayoutParams(0,dp(52),1);if(night)place.leftMargin=dp(8);themes.addView(t,place);
+        }
+        choose(pair,dark);box.addView(themes,new LinearLayout.LayoutParams(below));
+        open[0]=sheet(box);open[0].getWindow().setDimAmount(0);
+        if(!slide)open[0].getWindow().setWindowAnimations(0);
+        open[0].getWindow().setElevation(dp(12));open[0].show();
+    }
+    private void choose(List<View> options,Object chosen){
+        for(View v:options){
+            boolean on=v.getTag().equals(chosen);v.setSelected(on);
+            GradientDrawable shape=fill(card,16);if(on)shape.setStroke(dp(2),accent);
+            v.setBackground(new android.graphics.drawable.RippleDrawable(ColorStateList.valueOf(0x22888888),shape,fill(0xffffffff,16)));
+        }
     }
     private boolean askingUpdate;
     private void checkUpdate(boolean manual){
@@ -818,7 +979,7 @@ public final class MainActivity extends Activity implements SpeechService.Listen
             SpeechService a=SpeechService.active();if(a!=null)a.stopReading();
         }
         language.setText(original.isEmpty()?(preferPt?"PT":"EN"):"EN");
-        immerse(false);showReturn(0);readerMode=false;scroll.setVisibility(View.GONE);modeButton.setSymbol("book");updateMedia();}
+        story.setVisibility(View.GONE);immerse(false);showReturn(0);readerMode=false;scroll.setVisibility(View.GONE);modeButton.setSymbol("book");updateMedia();}
     private void showReader(){
         if(original.trim().isEmpty())return;
         readerMode=true;scroll.setVisibility(View.VISIBLE);modeButton.setSymbol("globe");render(false);updateMedia();
@@ -851,13 +1012,14 @@ public final class MainActivity extends Activity implements SpeechService.Listen
                 if(!secureUrl(address)||!Objects.equals(address,browser.getUrl()))return;
                 String content=data.optString("text").trim();if(content.length()<500)throw new JSONException("Texto curto");
                 currentUrl=address;chapterTitle=data.optString("title",urlTitle(address));
-                if(chapterTitle.trim().isEmpty()||chapterTitle.length()>100)chapterTitle=urlTitle(address);
+                if(chapterTitle.trim().isEmpty()||chapterTitle.length()>=180)chapterTitle=urlTitle(address);
                 List<String> path=Uri.parse(address).getPathSegments();
                 chapterNumber=path.isEmpty()?"":path.get(path.size()-1);
                 if(!chapterNumber.matches("[0-9]+"))chapterNumber="";
-                englishHeading=Heading.format(chapterTitle,chapterNumber,false);
+                content=Reading.normalize(content);
+                englishHeading=Heading.complete(Heading.format(chapterTitle,chapterNumber,false),chapterNumber,storyName(),content);
                 chapterTitle=heading();
-                original=Heading.stripRepeated(Reading.normalize(content),englishHeading);
+                original=Heading.stripRepeated(content,englishHeading);
                 translated="";translatedFor="";restoringPlayback=false;
                 next=data.optString("next");prev=data.optString("prev");
                 getPreferences(MODE_PRIVATE).edit().putString("last_url",currentUrl).apply();
@@ -870,10 +1032,11 @@ public final class MainActivity extends Activity implements SpeechService.Listen
         if(!readerMode)return;
         if(maintain)saveReading();
         if(requestedStart==0)anchor=TOP;
-        final int ticket=++layoutTicket;
+        layoutTicket++;
         chapterTitle=heading();shown=pageText();
-        language.setText(preferPt?"PT":"EN");language.setTextColor(preferPt?ACCENT:SECOND);
+        language.setText(preferPt?"PT":"EN");language.setTextColor(preferPt?accent:second);
         title.setText(chapterTitle);
+        story.setText(storyName());story.setVisibility(storyName().isEmpty()?View.GONE:View.VISIBLE);
         if(shown.isEmpty()){
             positioning=false;body.setText(chapterTitle+"\n\nPreparando a tradução…");
             setState("Toque em PT para ler em inglês");return;
@@ -881,7 +1044,11 @@ public final class MainActivity extends Activity implements SpeechService.Listen
         positioning=true;
         words=new Words(shown);sentences=new Sentences(shown,preferPt);marked=-1;markedSentence=-1;mark=null;
         body.setText(shown,TextView.BufferType.SPANNABLE);
-        durationLabel();
+        durationLabel();settle();
+    }
+    /** Returns to the saved place once the text has its new layout. */
+    private void settle(){
+        final int ticket=++layoutTicket;
         body.post(()->{
             if(ticket!=layoutTicket||destroyed)return;
             android.text.Layout l=body.getLayout();
@@ -1034,13 +1201,36 @@ public final class MainActivity extends Activity implements SpeechService.Listen
         destroyed=true;cancelGemini();closeSample();main.removeCallbacksAndMessages(null);SpeechService.detach(this);
         if(translator!=null)translator.close();if(browser!=null)browser.destroy();super.onDestroy();
     }
+    private final List<Glyph> glyphs=new ArrayList<>();
     private final class Glyph extends View {
-        private final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);private String symbol;
+        private final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);private String symbol;private boolean small;
         Glyph(String s,String description){super(MainActivity.this);symbol=s;setContentDescription(description);setClickable(true);setFocusable(true);setBackground(new android.graphics.drawable.RippleDrawable(ColorStateList.valueOf(0x22000000),null,fill(0xffffffff,24)));}
         void setSymbol(String s){symbol=s;invalidate();}
         private void segment(Canvas c,float x,float y,float a,float b){c.drawLine(x,y,a,b,p);}
+        private void path(Canvas c,float... xy){Path t=new Path();t.moveTo(xy[0],xy[1]);for(int i=2;i<xy.length;i+=2)t.lineTo(xy[i],xy[i+1]);c.drawPath(t,p);}
+        private void letter(Canvas c,String s,float size,float x,float y,Typeface face){
+            p.setStyle(Paint.Style.FILL);p.setTypeface(face);p.setTextSize(size);p.setTextAlign(Paint.Align.CENTER);c.drawText(s,x,y,p);p.setStyle(Paint.Style.STROKE);
+        }
+        private void menuSymbol(Canvas c){
+            p.setColor(accent);
+            switch(symbol){
+                case "letters":letter(c,"A",22,-5,8,Typeface.SERIF);letter(c,"a",17,9,8,Typeface.SERIF);break;
+                case "library":c.drawRoundRect(-11,-10,-5,10,1.5f,1.5f,p);c.drawRoundRect(-5,-7,1,10,1.5f,1.5f,p);path(c,3,-8,8,-9.5f,12.5f,8.5f,7.5f,10,3,-8);break;
+                case "link":c.save();c.rotate(-45);c.drawArc(-13,-4.5f,-4,4.5f,90,180,false,p);segment(c,-8.5f,-4.5f,-3,-4.5f);segment(c,-8.5f,4.5f,-3,4.5f);
+                    c.drawArc(4,-4.5f,13,4.5f,270,180,false,p);segment(c,3,-4.5f,8.5f,-4.5f);segment(c,3,4.5f,8.5f,4.5f);segment(c,-5,0,5,0);c.restore();break;
+                case "paste":c.drawRoundRect(-8.5f,-9,8.5f,11,2.5f,2.5f,p);p.setStyle(Paint.Style.FILL);c.drawRoundRect(-4,-12,4,-6.5f,1.5f,1.5f,p);segment(c,-4.5f,-1,4.5f,-1);segment(c,-4.5f,3,4.5f,3);segment(c,-4.5f,7,1,7);break;
+                case "restart":segment(c,-9,-9,-9,9);p.setStyle(Paint.Style.FILL_AND_STROKE);path(c,-3,-8,10,0,-3,8,-3,-8);break;
+                case "voice":c.drawRoundRect(-4,-12,4,3,4,4,p);c.drawArc(-8.5f,-9,8.5f,7.5f,0,180,false,p);segment(c,0,7.5f,0,12);segment(c,-4.5f,12,4.5f,12);break;
+                case "names":c.drawRoundRect(-12,-10,12,6,4,4,p);path(c,-5,6,-5,11.5f,1,6);segment(c,-6,-4.5f,6,-4.5f);segment(c,-6,0.5f,2,0.5f);break;
+                case "translate":letter(c,"A",17,-5.5f,2,Typeface.DEFAULT_BOLD);letter(c,"文",14,6,11,Typeface.DEFAULT_BOLD);break;
+                case "download":segment(c,0,-11,0,4);path(c,-6,-2,0,4,6,-2);path(c,-10,5,-10,10,10,10,10,5);break;
+                case "sun":c.drawCircle(0,0,4.5f,p);for(int i=0;i<8;i++){double a=i*Math.PI/4;float x=(float)Math.cos(a),y=(float)Math.sin(a);segment(c,x*7.8f,y*7.8f,x*10.5f,y*10.5f);}break;
+                case "moon":Path m=new Path(),cut=new Path();m.addCircle(-1,0,9,Path.Direction.CW);cut.addCircle(4,-3.5f,7.5f,Path.Direction.CW);m.op(cut,Path.Op.DIFFERENCE);c.drawPath(m,p);break;
+                case "chevron":p.setColor(second);path(c,-3,-6,3,0,-3,6);break;
+            }
+        }
         @Override protected void onDraw(Canvas c){
-            super.onDraw(c);c.save();c.translate(getWidth()/2f,getHeight()/2f);float density=getResources().getDisplayMetrics().density;c.scale(density,density);p.setColor(INK);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(1.9f);p.setStrokeCap(Paint.Cap.ROUND);p.setStrokeJoin(Paint.Join.ROUND);
+            super.onDraw(c);c.save();c.translate(getWidth()/2f,getHeight()/2f);float density=getResources().getDisplayMetrics().density;c.scale(density,density);p.setColor(small?accent:ink);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(1.9f);p.setStrokeCap(Paint.Cap.ROUND);p.setStrokeJoin(Paint.Join.ROUND);
             if(symbol.equals("up")||symbol.equals("down")){
                 int sign=symbol.equals("up")?-1:1;
                 p.setStyle(Paint.Style.FILL);p.setColor(0xff155cc1);c.drawCircle(0,0,22,p);
@@ -1048,7 +1238,7 @@ public final class MainActivity extends Activity implements SpeechService.Listen
                 segment(c,0,sign*10,0,-sign*5);segment(c,0,sign*10,-7,sign*3);segment(c,0,sign*10,7,sign*3);
                 for(int i=-2;i<=2;i++)segment(c,i*4,-sign*12,i*4,-sign*(i==0?9:Math.abs(i)==1?6:10));
             }else if(symbol.equals("play")||symbol.equals("pause")){
-                p.setStyle(Paint.Style.FILL);p.setColor(ACCENT);c.drawCircle(0,0,21,p);p.setColor(0xffffffff);
+                p.setStyle(Paint.Style.FILL);p.setColor(accent);c.drawCircle(0,0,21,p);p.setColor(dark?0xff1f2a1e:0xffffffff);
                 if(symbol.equals("play")){Path t=new Path();t.moveTo(-6,-10);t.lineTo(10,0);t.lineTo(-6,10);t.close();c.drawPath(t,p);}
                 else{c.drawRoundRect(-7,-9,-2,9,1,1,p);c.drawRoundRect(2,-9,7,9,1,1,p);}
             }else if(symbol.equals("back")||symbol.equals("previous")||symbol.equals("next")){
@@ -1058,6 +1248,7 @@ public final class MainActivity extends Activity implements SpeechService.Listen
             else if(symbol.equals("book")){c.drawRoundRect(-10,-9,10,9,2,2,p);segment(c,0,-9,0,9);segment(c,-7,-4,-3,-4);segment(c,3,-4,7,-4);}
             else if(symbol.equals("globe")){c.drawCircle(0,0,10,p);c.drawOval(-5,-10,5,10,p);segment(c,-10,0,10,0);}
             else if(symbol.equals("more")){p.setStyle(Paint.Style.FILL);for(int i=-1;i<=1;i++)c.drawCircle(0,i*6,1.8f,p);}
+            else menuSymbol(c);
             c.restore();
         }
     }
