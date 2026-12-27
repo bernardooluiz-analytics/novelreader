@@ -721,7 +721,49 @@ public final class MainActivity extends Activity implements SpeechService.Listen
             key.setText("");dialog.dismiss();restartTranslation();
         });
     }
+    private SharedPreferences terms(){return getSharedPreferences("terms",MODE_PRIVATE);}
+    private String novel(){return currentUrl.replaceFirst("/[0-9]+/?([?#].*)?$","");}
+    private LinkedHashMap<String,String> fixedTerms(){return Terms.parse(terms().getString("fixed",Terms.DEFAULT));}
+    private LinkedHashMap<String,String> learnedTerms(String novel){return Terms.parse(terms().getString("learned:"+novel,""));}
+    private EditText termsBox(LinearLayout box,String name,String help,String value){
+        section(box,name);
+        TextView note=text(help,12.5f,second);note.setPadding(dp(6),0,dp(6),dp(8));box.addView(note);
+        EditText edit=new EditText(this);edit.setText(value);edit.setTextSize(15);edit.setTextColor(ink);edit.setBackground(fill(card,14));
+        edit.setPadding(dp(14),dp(10),dp(14),dp(10));edit.setGravity(Gravity.TOP);edit.setMinLines(2);
+        edit.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_MULTI_LINE|InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        box.addView(edit,new LinearLayout.LayoutParams(-1,-2));return edit;
+    }
+    private void termsSheet(){
+        String novel=novel(),fixed=Terms.join(fixedTerms()),learned=Terms.join(learnedTerms(novel));
+        boolean chapter=!host().isEmpty();
+        LinearLayout box=column();Dialog[] open=new Dialog[1];
+        EditText mine=termsBox(box,"Seus termos · todas as novels","Valem na tradução do Gemini. Um por linha: inglês=português. Entre parênteses, diga quando vale. Para não traduzir, repita a palavra: wyrm=wyrm",fixed);
+        EditText found=chapter?termsBox(box,"Aprendidos pela IA · "+storyName(),"O Gemini anota aqui os termos desta história e usa os mesmos nos próximos capítulos. Corrija ou apague o que quiser.",learned):null;
+        TextView save=text("Salvar e traduzir de novo",16,dark?0xff1f2a1e:0xffffffff);save.setGravity(Gravity.CENTER);save.setTypeface(Typeface.DEFAULT_BOLD);save.setBackground(pressable(accent,16));
+        LinearLayout.LayoutParams place=new LinearLayout.LayoutParams(-1,dp(50));place.topMargin=dp(16);box.addView(save,place);
+        save.setOnClickListener(v->{
+            String own,story;
+            try{own=Terms.join(Terms.parse(mine.getText().toString()));story=found==null?learned:Terms.join(Terms.parse(found.getText().toString()));}
+            catch(IllegalArgumentException e){toast(e.getMessage());return;}
+            open[0].dismiss();
+            if(own.equals(fixed)&&story.equals(learned))return;
+            SharedPreferences.Editor edit=terms().edit().putString("fixed",own);
+            if(found!=null)edit.putString("learned:"+novel,story);
+            edit.apply();
+            ChapterCache.clear(getCacheDir());recentTranslations.clear();
+            if(original.isEmpty())return;
+            if(preferPt)restartTranslation();
+            else{cancelGemini();generation++;translating=false;translated="";translatedFor="";}
+        });
+        open[0]=sheet(box);open[0].getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE|WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
+        open[0].show();
+    }
+    private void rememberAudio(SpeechService service){
+        if(readerMode&&service!=null&&service.isFor(chapterTitle,currentUrl,preferPt,shown))
+            audioPlace=audioVisible(service.offset())?Reading.Place.of(shown,Math.min(shown.length(),service.offset())):null;
+    }
     private void restartTranslation(){
+        rememberAudio(SpeechService.active());
         cancelGemini();generation++;translating=false;byGemini=false;portugueseHeading="";lastIssue="";
         SpeechService.cancelPending();
         SpeechService service=SpeechService.active();
@@ -733,20 +775,21 @@ public final class MainActivity extends Activity implements SpeechService.Listen
         translate();updateMedia();
     }
     private void remoteTranslate(){
-        final Gemini job=new Gemini();pending=job;
+        final String novel=novel();
+        final Gemini job=new Gemini(fixedTerms(),learnedTerms(novel));pending=job;
         final int token=generation;
         final String source=original,request=englishHeading+"\n\n"+source,secret=voices().getString("sealed","");
         final File dir=getCacheDir();
         setState("Gemini · preparando…");
         new Thread(()->{
-            String value=ChapterCache.read(dir,request);
+            String value=ChapterCache.read(dir,Gemini.VERSION+request);
             String reason="";
             if(value==null&&!job.cancelled){
                 try{
                     value=job.run(secret,request,(i,total)->main.post(()->{
                         if(pending==job&&preferPt&&readerMode)setState("Gemini · "+i+"/"+total);
                     }));
-                    if(!job.cancelled)ChapterCache.save(dir,request,value);
+                    if(!job.cancelled)ChapterCache.save(dir,Gemini.VERSION+request,value);
                 }catch(Gemini.Failure e){reason=e.getMessage();}
                 catch(IOException e){reason="Conexão com Gemini falhou";}
                 catch(java.security.GeneralSecurityException e){reason="Cadastre a chave novamente";}
@@ -763,6 +806,7 @@ public final class MainActivity extends Activity implements SpeechService.Listen
                 }
                 int cut=result.indexOf("\n\n");
                 if(cut<1||cut+2>=result.length()){lastIssue="Resposta incompleta";localTranslate();return;}
+                terms().edit().putString("learned:"+novel,Terms.join(job.learned())).apply();
                 portugueseHeading=result.substring(0,cut);
                 translating=false;translated=result.substring(cut+2);translatedFor=original;byGemini=true;
                 if(preferPt&&readerMode){render(true);maybePlay();}
@@ -828,8 +872,10 @@ public final class MainActivity extends Activity implements SpeechService.Listen
         tile(r,open,"restart","Ouvir do início",this::listenFromStart);
         tile(r,open,"voice","Escolher voz",this::chooseVoice);
         tile(r,open,"names","Pronúncia",this::namesDialog);box.addView(r);
+        section(box,"Tradução");r=row();
+        tile(r,open,"translate","Gemini ou local",this::aiMenu);
+        tile(r,open,"terms","Termos da história",this::termsSheet);box.addView(r);
         section(box,"Capítulo");r=row();
-        tile(r,open,"translate","Tradução",this::aiMenu);
         tile(r,open,readerMode?"globe":"book",readerMode?"Página original":"Modo leitura",this::toggleMode);
         tile(r,open,"refresh","Recarregar",()->load(currentUrl,false));box.addView(r);
         LinearLayout update=wide(open,"download","Buscar atualização","Versão "+Updater.version(this),()->checkUpdate(true));
@@ -1064,8 +1110,7 @@ public final class MainActivity extends Activity implements SpeechService.Listen
         SpeechService service=SpeechService.active();
         // A start request that was abandoned must not pull the page back to the beginning.
         if(!carry&&!queuedPlay)requestedStart=-1;
-        if(readerMode&&service!=null&&service.isFor(chapterTitle,currentUrl,preferPt,shown))
-            audioPlace=audioVisible(service.offset())?Reading.Place.of(shown,Math.min(shown.length(),service.offset())):null;
+        rememberAudio(service);
         if(!readerMode&&!original.isEmpty())preferPt=true;else preferPt=!preferPt;
         getPreferences(MODE_PRIVATE).edit().putBoolean("prefer_pt",preferPt).apply();
         language.setText(preferPt?"PT":"EN");
@@ -1223,6 +1268,7 @@ public final class MainActivity extends Activity implements SpeechService.Listen
                 case "voice":c.drawRoundRect(-4,-12,4,3,4,4,p);c.drawArc(-8.5f,-9,8.5f,7.5f,0,180,false,p);segment(c,0,7.5f,0,12);segment(c,-4.5f,12,4.5f,12);break;
                 case "names":c.drawRoundRect(-12,-10,12,6,4,4,p);path(c,-5,6,-5,11.5f,1,6);segment(c,-6,-4.5f,6,-4.5f);segment(c,-6,0.5f,2,0.5f);break;
                 case "translate":letter(c,"A",17,-5.5f,2,Typeface.DEFAULT_BOLD);letter(c,"文",14,6,11,Typeface.DEFAULT_BOLD);break;
+                case "terms":c.drawRoundRect(-12,-9,12,9,3,3,p);segment(c,0,-9,0,9);segment(c,-8,-3,-4,-3);segment(c,-8,3,-4,3);segment(c,4,-3,8,-3);segment(c,4,3,8,3);break;
                 case "download":segment(c,0,-11,0,4);path(c,-6,-2,0,4,6,-2);path(c,-10,5,-10,10,10,10,10,5);break;
                 case "sun":c.drawCircle(0,0,4.5f,p);for(int i=0;i<8;i++){double a=i*Math.PI/4;float x=(float)Math.cos(a),y=(float)Math.sin(a);segment(c,x*7.8f,y*7.8f,x*10.5f,y*10.5f);}break;
                 case "moon":Path m=new Path(),cut=new Path();m.addCircle(-1,0,9,Path.Direction.CW);cut.addCircle(4,-3.5f,7.5f,Path.Direction.CW);m.op(cut,Path.Op.DIFFERENCE);c.drawPath(m,p);break;
