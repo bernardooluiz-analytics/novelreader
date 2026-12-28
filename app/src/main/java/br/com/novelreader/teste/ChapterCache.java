@@ -23,6 +23,11 @@ final class ChapterCache {
             }
         }catch(Exception e){return null;}
     }
+    /** The saved chapters were translated with the old terms. */
+    static synchronized void clear(File dir){
+        File[] files=dir.listFiles(f->f.getName().startsWith("nr-gem-"));
+        if(files!=null)for(File f:files)f.delete();
+    }
     static synchronized void save(File dir,String source,String value){
         try{
             File temp=File.createTempFile("pending-nr-",null,dir);

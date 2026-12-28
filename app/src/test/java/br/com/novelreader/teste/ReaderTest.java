@@ -77,4 +77,36 @@ public class ReaderTest {
         assertTrue(new Reading.Place(9,1).in(pt)<pt.length());
         assertEquals(0,new Reading.Place(0,0).in(""));
     }
+    @Test public void tituloDoCapituloVemDoTextoQuandoFalta(){
+        String story="Strongest Hammer God",text="Chapter 184: The Old Forge\n\nHe lifted the hammer.";
+        String full="Chapter 184. The Old Forge";
+        for(String site:new String[]{"Chapter 184","Strongest Hammer God - Chapter 184","Strongest Hammer God 184"}){
+            String title=Heading.complete(Heading.format(site,"184",false),"184",story,text);
+            assertEquals(full,title);
+            assertEquals("He lifted the hammer.",Heading.stripRepeated(text,title));
+        }
+        assertEquals("Chapter 184. Real Title",Heading.complete("Chapter 184. Real Title","184",story,text));
+        assertEquals("Chapter 184",Heading.complete("Chapter 184","184",story,"He said Chapter 184 was over.\n\nMore."));
+        assertEquals("Chapter 184",Heading.complete("Chapter 184. "+story,"184",story,"No title here.\n\nMore."));
+        assertEquals("Prologue",Heading.complete("Prologue","",story,text));
+    }
+    @Test public void glossarioMandaSoOQueApareceEAprendeSemRepetir(){
+        java.util.Map<String,String> fixed=Terms.parse(Terms.DEFAULT),learned=new java.util.LinkedHashMap<>();
+        String text="The early Tier 3 Wyrm kicked two pebbles. A Soul-Anvil glowed.";
+        assertTrue(Terms.learn(learned,fixed,"Soul Anvil","Bigorna da Alma",text));
+        assertFalse("não está no texto",Terms.learn(learned,fixed,"moon sect","Seita da Lua",text));
+        assertFalse("já é do leitor",Terms.learn(learned,fixed,"wyrm","serpe",text));
+        assertFalse("igual a outro termo",Terms.learn(learned,fixed,"tier","pedrinha",text));
+        assertFalse("quebra o formato",Terms.learn(learned,fixed,"tier","a=b",text));
+        assertEquals("{early (nível de poder)=começo, pebble=pedrinha, wyrm=wyrm, soul anvil=Bigorna da Alma}",Terms.relevant(text,fixed,learned).toString());
+        assertEquals(fixed,Terms.parse(Terms.join(fixed)));
+        String ranks="An elite knight met the Grandmaster. The Grand Masters and the arch master bowed.";
+        assertTrue(Terms.learn(learned,fixed,"Grandmaster","grão-mestre",ranks));
+        assertFalse("mesmo termo escrito de outro jeito",Terms.learn(learned,fixed,"grand masters","mestre supremo",ranks));
+        assertNull(Terms.clash(fixed,learned,"Grand Master","grão-mestre"));
+        assertEquals("grandmaster",Terms.clash(fixed,learned,"arch master","Grão-Mestre"));
+        assertNull(Terms.clash(fixed,learned,"arch master","arquimestre"));
+        assertEquals("cinco níveis distintos",5,new java.util.HashSet<>(new java.util.ArrayList<>(fixed.values()).subList(0,5)).size());
+        try{Terms.parse("sem igual");fail();}catch(IllegalArgumentException e){assertTrue(e.getMessage().contains("sem igual"));}
+    }
 }
